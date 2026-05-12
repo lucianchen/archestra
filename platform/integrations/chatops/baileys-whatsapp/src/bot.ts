@@ -4,12 +4,11 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
 } from '@whiskeysockets/baileys'
-import { deleteHSetKeys, useRedisAuthStateWithHSet } from 'baileys-redis-auth'
 import http from 'http'
-import { Redis, type RedisOptions } from 'ioredis'
 import P from 'pino'
 import QRCode from 'qrcode'
 import qrcodeTerminal from 'qrcode-terminal'
+import { AUTH_KEY_PREFIX, usePostgresAuthState } from './auth-state.js'
 import { renderConnectedHtml, renderQrPageHtml } from './connection-page-html.js'
 import {
   createGenericClientFromEnv,
@@ -17,17 +16,18 @@ import {
   type AgentOption,
   normalizeBaileysMessage,
 } from './generic-client.js'
+import { PostgresStore } from './postgres-store.js'
 import { BotState } from './state.js'
 
-const REDIS_URL = process.env.REDIS_URL
+const DATABASE_URL = process.env.ARCHESTRA_DATABASE_URL ?? process.env.DATABASE_URL
 const ADAPTER_ID = process.env.ARCHSTRA_CHATOPS_ADAPTER_ID ?? 'whatsapp'
 const INCOMING_SECRET = process.env.ARCHSTRA_CHATOPS_INCOMING_SECRET ?? ''
 const SESSION_ID = 'archestra-whatsapp'
 const logger = P({ level: 'silent' })
 const CONNECTION_SERVER_PORT = parseInt(process.env.CONNECTION_SERVER_PORT ?? '3100', 10)
 
-if (!REDIS_URL) {
-  throw new Error('REDIS_URL environment variable is required for WhatsApp auth state')
+if (!DATABASE_URL) {
+  throw new Error('ARCHESTRA_DATABASE_URL or DATABASE_URL environment variable is required for WhatsApp auth state')
 }
 if (!INCOMING_SECRET) {
   throw new Error('ARCHSTRA_CHATOPS_INCOMING_SECRET environment variable is required')
@@ -35,28 +35,23 @@ if (!INCOMING_SECRET) {
 
 const genericClient = createGenericClientFromEnv(ADAPTER_ID, INCOMING_SECRET)
 
-function parseRedisUrl(url: string): RedisOptions {
-  const parsed = new URL(url)
-  return {
-    host: parsed.hostname || 'localhost',
-    port: parsed.port ? parseInt(parsed.port, 10) : 6379,
-    password: parsed.password || undefined,
-    db: parsed.pathname && parsed.pathname.length > 1 ? parseInt(parsed.pathname.slice(1), 10) : 0,
-  }
-}
-
 const sentMessageIds = new Set<string>()
 let activeSock: ReturnType<typeof makeWASocket> | null = null
 let currentQr: string | null = null
 let currentQrDataUrl: string | null = null
 let isConnected = false
-let authRedisInstance: Redis | null = null
+let postgresStore: PostgresStore | null = null
 let botState: BotState | null = null
 
 const AGENT_CACHE_TTL_MS = 5 * 60 * 1000
 const agentCache = new Map<string, { agents: AgentOption[]; fetchedAt: number }>()
 
 const BOT_NAME = process.env.ARCHESTRA_BOT_NAME ?? 'Archestra'
+
+function getPostgresStore(): PostgresStore {
+  postgresStore ??= new PostgresStore(DATABASE_URL!, SESSION_ID)
+  return postgresStore
+}
 
 async function resolvePhone(jid: string): Promise<string> {
   if (jid.endsWith('@lid') && activeSock?.signalRepository?.lidMapping) {
@@ -108,11 +103,11 @@ async function unlinkDevice() {
   isConnected = false
   currentQr = null
   currentQrDataUrl = null
-  if (authRedisInstance) {
+  if (postgresStore) {
     try {
-      await deleteHSetKeys({ redis: authRedisInstance, sessionId: SESSION_ID })
+      await postgresStore.clearPrefix(AUTH_KEY_PREFIX)
     } catch {
-      // redis keys may not exist
+      // auth keys may not exist
     }
   }
   void startSock()
@@ -269,14 +264,9 @@ async function updateQrDataUrl(qr: string) {
 }
 
 async function startSock() {
-  const redisOptions = parseRedisUrl(REDIS_URL!)
-  const { state, saveCreds, redis } = await useRedisAuthStateWithHSet(
-    redisOptions,
-    SESSION_ID,
-    (msg: string) => logger.debug(msg),
-  )
-  authRedisInstance = redis
-  botState = new BotState(redis)
+  const store = getPostgresStore()
+  const { state, saveCreds } = await usePostgresAuthState(store)
+  botState = new BotState(store)
   const { version } = await fetchLatestBaileysVersion()
 
   activeSock = makeWASocket({
@@ -312,9 +302,9 @@ async function startSock() {
       if (statusCode !== DisconnectReason.loggedOut) {
         void startSock()
       } else {
-        console.log('Logged out. Clearing Redis auth state and re-pairing the device.')
-        if (authRedisInstance) {
-          deleteHSetKeys({ redis: authRedisInstance, sessionId: SESSION_ID }).then(() => {
+        console.log('Logged out. Clearing Postgres auth state and re-pairing the device.')
+        if (postgresStore) {
+          postgresStore.clearPrefix(AUTH_KEY_PREFIX).then(() => {
             void startSock()
           })
         } else {

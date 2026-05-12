@@ -16,6 +16,7 @@ export { default as chatopsChannelBindingsTable } from "./chatops-channel-bindin
 export { default as chatopsExternalIdMappingTable } from "./chatops-external-id-mapping";
 export { default as chatopsProcessedMessagesTable } from "./chatops-processed-message";
 export { default as chatopsThreadAgentOverrideTable } from "./chatops-thread-agent-override";
+export { default as chatopsWhatsappStateTable } from "./chatops-whatsapp-state";
 export { default as connectorRunsTable } from "./connector-run";
 export { default as conversationsTable } from "./conversation";
 export { default as conversationChatErrorsTable } from "./conversation-chat-error";
