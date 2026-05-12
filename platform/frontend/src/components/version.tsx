@@ -17,15 +17,17 @@ interface VersionProps {
 
 export function Version({ inline = false }: VersionProps) {
   const { data } = useHealth();
-  const { data: latestRelease } = useLatestGitHubRelease();
   const { data: organization } = useOrganization();
   const { data: appearance } = useAppearanceSettings();
-  const [shouldHide, setShouldHide] = useState(false);
-
+  const hideReleaseLink = config.enterpriseFeatures.fullWhiteLabeling;
   // Prefer authenticated org data; fall back to public appearance for unauthenticated pages (e.g. sign-in)
   const footerText = organization?.footerText ?? appearance?.footerText;
   const version = data?.version;
-  const hideReleaseLink = config.enterpriseFeatures.fullWhiteLabeling;
+  const { data: latestRelease } = useLatestGitHubRelease({
+    enabled: !hideReleaseLink && !!version && !footerText,
+    deferMs: 5000,
+  });
+  const [shouldHide, setShouldHide] = useState(false);
 
   const hasNewVersion = useMemo(() => {
     if (!version || !latestRelease?.tag_name) return false;
